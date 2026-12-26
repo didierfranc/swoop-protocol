@@ -1,6 +1,6 @@
 # Swoop protocol
 
-**Status: draft.** Not implemented yet, and open to change.
+**Status: draft**, open to change.
 
 Swoop sends files, folders and text directly between two nearby devices. There is no server and no account. This document is enough to write a compatible implementation.
 
@@ -134,8 +134,11 @@ A name is a label chosen by the other device. It proves nothing.
 
 - For a paired device, the app MUST show the stored name, not the one announced over DNS-SD.
 - The stored name MAY be updated from a `hello`, once the connection is ready (section 6).
-- If a new name equals that of another paired device, the app MUST make the two distinguishable.
-- If an unpaired device announces the name of a paired one, the app MUST show that it is a different, unpaired device.
+- When several paired devices have the same name, the app MUST make them distinguishable. It SHOULD show each as `Name (5fc9)`, with the first 4 characters of its device id: every device then shows the same thing, and it does not change when one is forgotten.
+- If an unpaired device announces the name of a paired one, as stored or as shown, the app MUST show that it is a different, unpaired device. It SHOULD show it as `Name (not paired)`, and its pairing request MUST carry a warning.
+- Names are compared without regard to case.
+- At first launch, a device MUST NOT use its host name, its model or its owner's name. It takes a random name made of an adjective and an animal, such as `Amber Otter`, drawn uniformly from the lists of appendix C with a cryptographic generator. It keeps that name until the user changes it, and never replaces a name the user chose.
+- The app SHOULD show the device's own name on its main screen, since other people look for it.
 - Names are at most 64 characters. Control and text-direction characters are removed before display.
 
 ## 4. Discovery
@@ -146,12 +149,13 @@ DNS-SD service `_swoop._tcp.local.`, default port 53318. The port in the SRV rec
 |---|---|
 | `id` | device id |
 | `name` | device name |
-| `os` | `macos`, `ios`, `ipados` or `windows`; other values are allowed and shown as a generic device |
 | `v` | `1`, the protocol number |
 
 Everything here is unauthenticated. A device MUST NOT treat a peer as paired because of its TXT record: the TLS certificate decides.
 
-The `id` and `name` let anyone on the network recognise a device. An implementation SHOULD let the user stop being announced.
+The announcement says nothing about the kind of device. It MUST NOT contain the operating system, the model or the owner's name, and the app shows a device that is not paired with a generic icon. Where the implementation chooses the host name in the SRV record, it MUST NOT be the computer's name: `swoop-` followed by the first 8 characters of the device id, for example.
+
+The `id` and `name` still let anyone on the network recognise a device they have already seen. An implementation SHOULD let the user stop being announced. The system itself may reveal more, for example through its other network services or the shape of its TCP packets.
 
 ## 5. Connection
 
@@ -184,6 +188,7 @@ Integers are between 0 and 2^53 - 1 unless stated otherwise. A message that is m
 | User's answer to a pairing request | 60 s |
 | PIN, from display to a correct code | 60 s |
 | User's answer to an offer | 60 s |
+| Wait for the whole `offer`, once the connection is ready | 2 min |
 | No byte moving during a transfer | 30 s |
 | Wait for `start`, `sums` or `done` | 10 min, 2 min, 5 min |
 
@@ -258,8 +263,10 @@ flowchart TD
 A sends its `hello` first, then B.
 
 ```json
-{ "type": "hello", "v": 1, "name": "My PC", "os": "windows", "pairing": "q83vEjRWeJA=" }
+{ "type": "hello", "v": 1, "name": "Amber Otter", "os": "windows", "pairing": "q83vEjRWeJA=" }
 ```
+
+`os` is `macos`, `ios`, `ipados` or `windows`. Other values are allowed and shown as a generic device. It is present only together with `pairing`, so a device that is not paired does not learn it.
 
 `pairing` is present only if the fingerprint of this connection is in my list of paired devices. It is the pairing id, computed from the link key of that device (section 7.4). It reveals nothing about the key.
 
@@ -310,7 +317,7 @@ sequenceDiagram
     participant A as A, sender
     participant B as B, receiver
     Note over A,B: hello, both ways, not paired
-    B->>U: My PC wants to pair. Show a code?
+    B->>U: Amber Otter wants to pair. Show a code?
     U->>B: Show the code
     B->>U: Shows the PIN, for example 042 137
     B->>A: pair: pB, tries 3
@@ -331,15 +338,15 @@ The PIN itself is never sent. The messages are:
 
 ```jsonc
 { "type": "pair", "pB": "...", "tries": 3 }   // B to A
-{ "type": "pair", "pA": "...", "cA": "..." }  // A to B
-{ "type": "paired", "cB": "..." }             // B to A
+{ "type": "pair", "pA": "...", "cA": "...", "os": "macos" }  // A to B
+{ "type": "paired", "cB": "...", "os": "windows" }           // B to A
 ```
 
-1. B tells its user that a device wants to pair, with the name from its `hello` marked as unverified. B MUST NOT create a PIN, show one or send `pair` before the user agrees. Meanwhile, A asks its user to open Swoop on the other device.
+1. B tells its user that a device wants to pair, with the name from its `hello` marked as unverified. B MUST NOT create a PIN, show one or send `pair` before the user agrees. Meanwhile, A asks its user to open Swoop on the other device. A sends nothing until it receives `pair`: anything it sends earlier is `invalid`. If A closes, B removes the request without a message.
 2. B shows the PIN and sends `pair`. `tries` counts the attempts left, including this one.
 3. The user types the PIN on A, which answers with `pA` and `cA`.
-4. If `cA` is correct, B stores A with the new link key and sends `paired`. A verifies `cB`, then stores B in the same way. If `cB` is wrong, A closes and stores nothing.
-5. If `cA` is wrong, B sends a new `pair` with a fresh y, the same PIN and `tries` reduced by one.
+4. If `cA` is correct, B stores A, its `os` included, with the new link key and sends `paired`. A verifies `cB`, then stores B in the same way. If `cB` is wrong, A closes and stores nothing.
+5. If `cA` is wrong, or the attempt fails because of a point (section 7.1), B sends a new `pair` with a fresh y, the same PIN and `tries` reduced by one.
 6. After three wrong codes, or 60 seconds, B discards the PIN and sends `pairing_failed`. If a wrong code was received, B tells its user.
 
 A MUST also stop after three attempts on a connection, whatever `tries` says. Pairing again replaces the earlier entry.
@@ -353,6 +360,7 @@ A limit on failures alone would be a weapon: anyone on the network could use it 
 - Only one PIN exists at a time.
 - B lists at most 4 requests at once, and at most one from an address. Further requests get `busy`.
 - When the user declines or ignores a request, new requests do not interrupt them for 10 minutes: they appear only inside the app. This is never applied to paired devices.
+- A request that A withdraws does not count as declined. After 3 withdrawn requests in 10 minutes, B SHOULD apply the same quiet period, so that asking and leaving is not a way around it.
 
 Each code shown gives an attacker 3 guesses against B, or 3 chances in 1,000,000. If they also stand between the two devices, they get as many against A, since the user types the code there. An attacker who floods B with requests can annoy the user and delay a pairing while the flood lasts. They learn nothing, and pairing works again as soon as they stop.
 
@@ -412,7 +420,7 @@ sequenceDiagram
   ] }
 ```
 
-- `path`: relative, separated by `/`, in Unicode NFC, at most 32 components. A file sent on its own has one component.
+- `path`: relative, separated by `/`, in Unicode NFC, at most 32 components. A file sent on its own has one component. A component contains neither `/` nor `\`: the sender replaces them with `_`. Two files or folders with the same name, chosen in different places, get different paths, for example `a.jpg` and `a (1).jpg`.
 - `size`: bytes, required for a file.
 - `mtime`: modification time in whole Unix seconds, rounded down. It may be negative. Without it, the file cannot be resumed.
 - `kind`: an unknown kind, or the same `path` twice, makes the offer invalid.
@@ -425,7 +433,7 @@ sequenceDiagram
 
 ```jsonc
 { "type": "reply", "accept": true,
-  "resume": [ { "i": 0, "chunks": ["<sha256>", "..."] }, { "i": 2, "done": true } ] }
+  "resume": [ { "i": 0, "chunks": ["<SHA-256, base64>", "..."] }, { "i": 2, "done": true } ] }
 ```
 
 A refusal, or no answer after 60 seconds, is `{ "type": "reply", "accept": false }`. Resume information is only given with an acceptance.
@@ -469,7 +477,7 @@ A cancels by closing the connection. B treats this as an interruption.
 
 After an interruption, B keeps the partial files and a journal for that sender's fingerprint, for 7 days. A file matches the journal if `path`, `size` and `mtime` are all equal.
 
-- A partial file is reported with the SHA-256 of each whole 4 MiB chunk (4,194,304 bytes) known to be on disk.
+- A partial file is reported with the SHA-256 of each whole 4 MiB chunk (4,194,304 bytes) known to be on disk, in base64. Only the hashes in `sums` are hexadecimal.
 - If the `reply` would exceed 16 MiB, B reports fewer chunks, always from the start of a file.
 - A compares these with its own chunks and starts after the last one of the matching prefix.
 - A file that is complete and verified is reported as `done`. A skips it.
@@ -545,10 +553,10 @@ A value is at most 512 bytes.
 `||` is concatenation, and `0x00` a single zero byte. K is a link key.
 
 1. The phone reads `challenge`. The computer generates c, 32 random bytes, at every read that begins at offset 0. This ends any earlier session on that link.
-2. The phone generates n, 32 random bytes. For each computer it is paired with, it computes `tag = HMAC-SHA256(K, "swoop/1 ble phone" || 0x00 || c || n)`, truncated to 16 bytes. It writes n and exactly 16 tags in random order, filling the unused ones with random bytes. With more than 16 computers, it changes the selection on each attempt.
+2. The phone generates n, 32 random bytes. For each computer it is paired with, it computes `tag = HMAC-SHA256(K, "swoop/1 ble phone" || 0x00 || c || n)`, truncated to 16 bytes. It writes n and exactly 16 tags in random order, filling the unused ones with random bytes. With more than 16 computers, it changes the selection on each attempt, so that every one of them has its turn.
 3. The computer looks for a tag that matches one of its own link keys. This identifies the phone.
 4. The phone reads `proof`, which is `HMAC-SHA256(K, "swoop/1 ble computer" || 0x00 || c || n)`. If no tag matched, the computer returns 32 random bytes.
-5. The phone compares the proof with each of its keys. If none matches, it disconnects and ignores that computer until its pairings or link keys change.
+5. The phone compares the proof with each of its keys. If none matches, and every computer has had its turn, it disconnects and ignores that computer until its pairings or link keys change.
 
 Comparisons are constant time.
 
@@ -620,7 +628,7 @@ Its device id comes from the paired entry of the link key. If the same device is
 
 ### 9.5 Waking the phone
 
-1. The computer keeps what the user chose, and prepares `offer`: sealed `{ "wake": "<32 hex characters, random>", "what": "IMG_0005.jpeg", "files": 1, "size": 3100000 }`. `what` is a short label of at most 80 characters, shortened further if the value would exceed 512 bytes. `files` and `size` are the number of files and their total size.
+1. The computer keeps what the user chose, and prepares `offer`: sealed `{ "wake": "<16 random bytes, in lowercase hexadecimal>", "what": "IMG_0005.jpeg", "files": 1, "size": 3100000 }`. `what` is a short label of at most 80 characters, shortened further, never in the middle of a character, if the value would exceed 512 bytes. The phone MUST NOT expect it to equal a file name. `files` and `size` are the number of files and their total size.
 2. It notifies `wake`. The notification means only "read `offer`".
 3. The phone reads and opens `offer`, then shows a notification with the **stored** name of that computer, the label, the number of files and the size.
 4. **Accept** brings the app to the front, and the phone becomes visible on the network. The computer connects and sends a normal `offer` that carries `wake`.
@@ -687,7 +695,7 @@ A 16 MiB `reply` can therefore describe about 1.4 TiB of partial files.
 
 ### Measurements
 
-These figures come from the current Swoop app, which sends, hashes and writes the bytes in the same way but does not implement this whole document yet. Both ends ran on one Mac (Apple M5 Max, macOS 27, internal SSD, release build) over the loopback interface. They show what the software costs, **not** what a network delivers: Wi-Fi and Ethernet were not measured.
+These figures were measured on a build of the Swoop app that sends, hashes and writes the bytes as described here, but did not implement this whole document yet. Both ends ran on one Mac (Apple M5 Max, macOS 27, internal SSD, release build) over the loopback interface. They show what the software costs, **not** what a network delivers: Wi-Fi and Ethernet were not measured.
 
 ```mermaid
 %%{init: {"themeVariables": {"xyChart": {"backgroundColor": "transparent", "plotColorPalette": "#4F6BFF"}}}}%%
@@ -723,6 +731,8 @@ This section is informative. It records why the protocol is the way it is, so th
 **Why derive the link key from the pairing?** It is known to both sides at the same moment, never travels, and changes when devices pair again.
 
 **Why are the certificates enough to bind pairing to the connection?** TLS proves that each side holds its key, and SPAKE2 mixes both fingerprints into the PIN. A relay has other fingerprints, so its codes never match. Binding to a TLS exporter as well would add little, and some TLS interfaces do not offer it.
+
+**Why a random name?** A name such as "Anna's iPhone" tells everyone on a public network who is there and with what. `Amber Otter` is as easy to find in a list and to say aloud. It is a label, not a secret: the lists give 4,096 names, and two devices may share one.
 
 **Why is the id stable on the network?** Hiding it would promise too much: anyone who connects sees the certificate, and the system often announces the computer's name itself. Not being announced is the honest option, and section 4 asks for it.
 
@@ -800,6 +810,32 @@ An implementation SHOULD have a test for each of these. The right answer is alwa
 | 17 | replays a Bluetooth value, or an old counter | rejected |
 | 18 | connects with the `wake` of another computer, or with more files than shown | the usual prompt appears |
 | 19 | opens hundreds of connections | a paired device can still send |
+
+## Appendix C. Names
+
+A default name is one word of each list, separated by a space. Each list has 64 words.
+
+Adjectives:
+
+```text
+Amber Azure Brave Breezy Bright Calm Cheerful Clever Coral Cosmic Cozy Crimson
+Crystal Curious Dapper Daring Eager Electric Emerald Fancy Fearless Fluffy
+Friendly Frosty Gentle Golden Happy Hazel Honest Indigo Jade Jolly Joyful Kind
+Lively Lucky Lunar Magic Mellow Merry Mighty Misty Noble Olive Pearl Playful
+Polar Proud Quick Quiet Royal Ruby Silver Sleepy Smiling Snowy Solar Speedy
+Sunny Swift Velvet Violet Witty Zesty
+```
+
+Animals:
+
+```text
+Alpaca Badger Bear Bison Butterfly Capybara Cheetah Chipmunk Condor Corgi Crane
+Cricket Dolphin Dragonfly Eagle Falcon Ferret Finch Firefly Flamingo Fox Gazelle
+Gecko Giraffe Hamster Hedgehog Heron Hummingbird Ibex Jaguar Kangaroo Kingfisher
+Koala Ladybug Lemur Leopard Lion Llama Lynx Meerkat Moose Narwhal Octopus Orca
+Otter Owl Panda Parrot Pelican Penguin Puffin Quokka Raven Robin Seahorse Seal
+Sparrow Tiger Toucan Turtle Whale Wolf Wombat Zebra
+```
 
 ## License
 
