@@ -78,7 +78,7 @@ It does not protect against:
 - a user who reads the PIN to an attacker;
 - reading the names and labels of recorded Bluetooth traffic, for an attacker who later extracts the link key from a device (files are not affected);
 - blocking: anyone on the network can disrupt discovery or connections;
-- recognition on the local network: a visible device announces a stable id and a name (section 4);
+- recognition on the local network: a visible device announces a stable id, a name and its type, such as Mac, iPhone or PC (section 4);
 - an observer estimating the size and time of a transfer.
 
 ### What an attacker meets
@@ -149,13 +149,20 @@ DNS-SD service `_swoop._tcp.local.`, default port 53318. The port in the SRV rec
 |---|---|
 | `id` | device id |
 | `name` | device name |
+| `os` | type of device, optional: `macos`, `ios`, `ipados` or `windows` |
 | `v` | `1`, the protocol number |
 
 Everything here is unauthenticated. A device MUST NOT treat a peer as paired because of its TXT record: the TLS certificate decides.
 
-The announcement says nothing about the kind of device. It MUST NOT contain the operating system, the model or the owner's name, and the app shows a device that is not paired with a generic icon. Where the implementation chooses the host name in the SRV record, it MUST NOT be the computer's name: `swoop-` followed by the first 8 characters of the device id, for example.
+`os` is there so that people find the right device in a list: the app shows a Mac, iPhone, iPad or PC icon. It is a display hint that anyone can forge:
 
-The `id` and `name` still let anyone on the network recognise a device they have already seen. An implementation SHOULD let the user stop being announced. The system itself may reveal more, for example through its other network services or the shape of its TCP packets.
+- For a paired device, the app MUST show the stored type (sections 6.1 and 7.2), not the announced one.
+- The hint MUST NOT be stored as the type of a paired device, and no security decision may depend on it.
+- A device MAY leave it out. When it is missing or unknown, the app shows a generic icon and everything else works the same.
+
+The announcement MUST NOT contain the model, the system version, the computer's name or the owner's name. Where the implementation chooses the host name in the SRV record, it MUST NOT be the computer's name: `swoop-` followed by the first 8 characters of the device id, for example.
+
+Anyone on the network can therefore see that a Mac, an iPhone or a PC running Swoop is there, and the `id` and `name` let them recognise a device they have already seen. An implementation SHOULD let the user stop being announced. The system itself may reveal more, for example through its other network services or the shape of its TCP packets.
 
 ## 5. Connection
 
@@ -266,7 +273,7 @@ A sends its `hello` first, then B.
 { "type": "hello", "v": 1, "name": "Amber Otter", "os": "windows", "pairing": "q83vEjRWeJA=" }
 ```
 
-`os` is `macos`, `ios`, `ipados` or `windows`. Other values are allowed and shown as a generic device. It is present only together with `pairing`, so a device that is not paired does not learn it.
+`os` is `macos`, `ios`, `ipados` or `windows`. Other values are allowed and shown as a generic device. It is present only together with `pairing`, and replaces the stored type once the connection is ready. For a device that is not paired, the app has only the hint of section 4, which it finds by device id.
 
 `pairing` is present only if the fingerprint of this connection is in my list of paired devices. It is the pairing id, computed from the link key of that device (section 7.4). It reveals nothing about the key.
 
@@ -732,7 +739,9 @@ This section is informative. It records why the protocol is the way it is, so th
 
 **Why are the certificates enough to bind pairing to the connection?** TLS proves that each side holds its key, and SPAKE2 mixes both fingerprints into the PIN. A relay has other fingerprints, so its codes never match. Binding to a TLS exporter as well would add little, and some TLS interfaces do not offer it.
 
-**Why a random name?** A name such as "Anna's iPhone" tells everyone on a public network who is there and with what. `Amber Otter` is as easy to find in a list and to say aloud. It is a label, not a secret: the lists give 4,096 names, and two devices may share one.
+**Why a random name?** A name such as "Anna's iPhone" tells everyone on a public network who is there. `Amber Otter` is as easy to find in a list and to say aloud. It is a label, not a secret: the lists give 4,096 names, and two devices may share one.
+
+**Why announce the type of device?** With random names, the icon is what lets people tell their phone from their computer before pairing. It tells the network little that the system does not already reveal, and a device that is not announced does not reveal it through Swoop.
 
 **Why is the id stable on the network?** Hiding it would promise too much: anyone who connects sees the certificate, and the system often announces the computer's name itself. Not being announced is the honest option, and section 4 asks for it.
 
